@@ -18,5 +18,9 @@ api:
     api_key: "Your-API-Key"
     rate_limits:
       requests_per_minute: 2
-      
-      
+  custom:
+    base_url: "http://localhost:11434/v1"
+    model: ""
+    api_key: ""
+    rate_limits:
+      requests_per_minute: 2

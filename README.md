@@ -1,5 +1,5 @@
 # AI-Assisted Data Extraction (AIDE)
-This app is designed to facilitate human-in-the-loop data extraction from PDFs using large language models (LLMs). Currently (Dec. 2024) the LLMs available are Google Gemini models, Local models via Ollama, Mistral models, and models available through Open Router. 
+This app is designed to facilitate human-in-the-loop data extraction from PDFs using large language models (LLMs). The LLMs available are Google Gemini models, Local models via Ollama, Mistral models, models available through Open Router, and any OpenAI-compatible custom API server (such as Basalt, Swift, vLLM, llama.cpp server, or LM Studio). 
 
 ## Quick Start: To Run AIDE -
 ### Simple Package Installation
@@ -15,10 +15,11 @@ library(AIDE)
 runAIDE()
 ```
 
-## To use this app, you can use local models using Ollama or you'll need API keys for the LLMs built into it. You can get free* API keys with the links below - 
+## To use this app, you can use local models using Ollama, connect to an OpenAI-compatible server, or you'll need API keys for the LLMs built into it. You can get free* API keys with the links below - 
 1) Google Gemini: https://aistudio.google.com/ - Free tier rate limits available here: https://ai.google.dev/pricing
 2) Mistral: https://mistral.ai/ - Free tier rate limits available here: https://help.mistral.ai/en/articles/225174-what-are-the-limits-of-the-free-tier 
 3) Open Router: https://openrouter.ai/ - Note that not all models on Open Router are free.
+4) Custom API (OpenAI-Compatible): In the Setup tab, choose "Custom API (OpenAI-Compatible)", enter the API Base URL (for example `http://127.0.0.1:11434/v1` for a local Basalt/Swift or Ollama server, or `http://192.168.1.50:8000/v1` for another machine on your network), click Fetch Models, select a model, save settings, and optionally click Test Model before running extraction. The API key field is optional for servers that do not require authentication.
 
 *All the APIs listed above have a free tier as of December 2024, as well as a paid tier. If you're intending to use the free tier, be sure that is what you sign up for and use models that are compatable with the free tier.
 

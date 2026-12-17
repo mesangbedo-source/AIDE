@@ -17,6 +17,7 @@ library(yaml)
 library(ollamar)
 
 source(system.file("app/config_helpers.R", package = "AIDE"))
+source(system.file("app/custom_api_helpers.R", package = "AIDE"))
 
 # Load configuration from the parent directory
 config <- read_config()
@@ -333,7 +334,7 @@ ui <- dashboardPage(title= "AI-Assisted Data Extraction",
                   style = "display: flex; flex-direction: column; gap: 8px;",  
                   p("Choose the way you would like to interact with LLMs"),
                   selectInput("llmMethod", "",  
-                              choices = c("Google Gemini API", "Local Models with Ollama", "Mistral API", "OpenRouter API"),  
+                              choices = c("Google Gemini API", "Local Models with Ollama", "Mistral API", "OpenRouter API", "Custom API (OpenAI-Compatible)"),  
                               selected = "Google Gemini API",  
                               width = "100%"),  
                 )
@@ -581,6 +582,90 @@ ui <- dashboardPage(title= "AI-Assisted Data Extraction",
                 )    
               ),   
               
+              #Custom API Selection ----
+              conditionalPanel(
+                condition = "input.llmMethod == 'Custom API (OpenAI-Compatible)'",
+                box(
+                  width = 12,
+                  title = "Custom API (OpenAI-Compatible) Notes",
+                  div(
+                    style = "display: flex; flex-direction: column; gap: 8px;",
+                    p("1) Connect to any LLM inference server that implements an OpenAI-compatible API (GET /v1/models and POST /v1/chat/completions). This includes Basalt and Swift servers, vLLM, llama.cpp server, LM Studio, text-generation-webui, and Ollama's OpenAI-compatible endpoint."),
+                    p("2) Enter the API Base URL including the protocol, hostname or IP address, and port. Examples: http://127.0.0.1:11434/v1 (Basalt/Swift or local Ollama), http://192.168.1.50:8000/v1 (another machine on your network). If you omit the protocol, http:// is assumed. If no path is given, /v1 is added automatically."),
+                    p("3) Click Fetch Models to retrieve the available model IDs from the configured server, select the model you want to use, then click Save Settings."),
+                    p("4) The API key is optional. Leave it blank if your server does not require authentication (for example a local Basalt/Swift or Ollama server). If the server requires a bearer token, enter it in the API Key field."),
+                    p("5) Click Test Model to send a short test message to the selected URL and model before extracting data from a PDF."),
+                    strong("It won't fetch models, what do I do?"),
+                    p("Check that the server is running, that the URL and port are correct, and that this computer can reach the server. If your server requires an API key, make sure it is entered correctly.")
+                  )
+                )
+              ),
+              conditionalPanel(
+                condition = "input.llmMethod == 'Custom API (OpenAI-Compatible)'",
+                box(
+                  width = 6,
+                  title = "Custom API Settings",
+                  div(
+                    style = "display: flex; flex-direction: column; gap: 8px;",
+                    textInput("apiBaseUrlCustom", "API Base URL",
+                              value = tryCatch({
+                                fresh_config <- read_config()
+                                if (!is.null(fresh_config$api$custom$base_url)) fresh_config$api$custom$base_url else "http://localhost:11434/v1"
+                              }, error = function(e) "http://localhost:11434/v1"),
+                              width = "400px"),
+                    textInput("apiKeyCustom", "API Key (optional)",
+                              value = tryCatch({
+                                fresh_config <- read_config()
+                                if (!is.null(fresh_config$api$custom$api_key)) fresh_config$api$custom$api_key else ""
+                              }, error = function(e) ""),
+                              width = "400px"),
+                    div(
+                      style = "display: flex; gap: 10px; align-items: flex-end;",
+                      actionButton("fetchModelsCustom",
+                                   label = "Fetch Models",
+                                   icon = icon("refresh"),
+                                   class = "validate-btn")
+                    ),
+                    selectInput("modelSelectCustom", "Select a Model",
+                                choices = tryCatch({
+                                  fresh_config <- read_config()
+                                  saved_model <- fresh_config$api$custom$model
+                                  if (!is.null(saved_model) && length(saved_model) > 0 &&
+                                      nzchar(as.character(saved_model[1]))) {
+                                    saved_model <- as.character(saved_model[1])
+                                    stats::setNames(saved_model, saved_model)
+                                  } else {
+                                    character(0)
+                                  }
+                                }, error = function(e) character(0)),
+                                selected = tryCatch({
+                                  fresh_config <- read_config()
+                                  saved_model <- fresh_config$api$custom$model
+                                  if (!is.null(saved_model) && length(saved_model) > 0 &&
+                                      nzchar(as.character(saved_model[1]))) {
+                                    as.character(saved_model[1])
+                                  } else {
+                                    NULL
+                                  }
+                                }, error = function(e) NULL),
+                                width = "400px"),
+                    div(
+                      style = "display: flex; gap: 10px;",
+                      actionButton("testModelCustom",
+                                   label = "Test Model",
+                                   icon = icon("play"),
+                                   class = "validate-btn"),
+                      actionButton("saveSettingsCustom",
+                                   label = "Save Settings",
+                                   icon = icon("save"),
+                                   style = "color: #fff; background-color: #337ab7; border-color: #2e6da4")
+                    ),
+                    p("You must click save settings before you can use this model for PDF data extraction."),
+                    uiOutput("customModelTestStatus")
+                  )
+                )
+              ),
+              
               #Ollama Selection----
               conditionalPanel(    
                 condition = "input.llmMethod == 'Local Models with Ollama'",    
@@ -762,6 +847,7 @@ server <- function(input, output, session) {
     codingForm = NULL,
     model_activated = FALSE,  
     model_test_status = NULL,
+    custom_model_test_status = NULL,
     is_processing = FALSE,
     selected_ollama_model = NULL
   )
@@ -1372,7 +1458,8 @@ PROMPTS:
                                 "Google Gemini API" = analyze_with_gemini,
                                 "Mistral API" = analyze_with_mistral,
                                 "OpenRouter API" = analyze_with_openrouter,
-                                "Local Models with Ollama" = analyze_with_ollama)
+                                "Local Models with Ollama" = analyze_with_ollama,
+                                "Custom API (OpenAI-Compatible)" = analyze_with_custom)
     
     # Reset previous results with empty lists
     rv$sources <- list()
@@ -1425,6 +1512,8 @@ PROMPTS:
     # Wrap the entire analysis process in tryCatch
     tryCatch({
       print("Starting analysis...")
+      # Read the latest saved configuration so newly saved provider/model settings are used.
+      analysis_config <- tryCatch(read_config(), error = function(e) config)
       total_prompts <- length(rv$prompts)
       responses <- if (input$llmMethod == "Local Models with Ollama") {
         analysis_function(
@@ -1445,7 +1534,7 @@ PROMPTS:
         analysis_function(
           pdf_path = pdf_path, # Use pdf_path for Gemini and other cloud APIs that allow for PDF
           prompts = rv$prompts,
-          config = config,
+          config = analysis_config,
           progress_callback = function(current, total) {
             # Update progress bar
             progress_pct <- (current/total) * 100
@@ -1459,7 +1548,7 @@ PROMPTS:
         analysis_function(
           pdf_text = rv$pdf_text,
           prompts = rv$prompts,
-          config = config,
+          config = analysis_config,
           progress_callback = function(current, total) {
             # Update progress bar
             progress_pct <- (current/total) * 100
@@ -1985,7 +2074,7 @@ PROMPTS:
                         div(  
                           style = sprintf(  
                             "color: white; background-color: %s; padding: 4px 8px; border-radius: 4px; text-align: center;",  
-                            if(model$name %in% c("Local Models with Ollama", "Open Router Models")) {  
+                            if(model$name %in% c("Local Models with Ollama", "Open Router Models", "Custom API Models")) {  
                               "#ffc107"  # yellow for Ollama and Open Router  
                             } else if(model$compatible) {  
                               "#28a745"  # green for others that are compatible  
@@ -1993,7 +2082,7 @@ PROMPTS:
                               "#dc3545"  # red for others that exceed  
                             }  
                           ),  
-                          if(model$name %in% c("Local Models with Ollama", "Open Router Models")) {  
+                          if(model$name %in% c("Local Models with Ollama", "Open Router Models", "Custom API Models")) {  
                             "Varies by Model"  
                           } else if(model$compatible) {  
                             "Within Context Window"  
@@ -2826,6 +2915,179 @@ IMPORTANT: For EACH prompt, you must provide:
     })
   })
 
+  #Custom API (OpenAI-Compatible) ----
+  observeEvent(input$fetchModelsCustom, {
+    base_url <- input$apiBaseUrlCustom
+    api_key <- input$apiKeyCustom
+    if (is.null(base_url) || !nzchar(trimws(as.character(base_url[1])))) {
+      showModal(modalDialog(
+        title = "Error",
+        "Please enter an API Base URL.",
+        easyClose = TRUE,
+        footer = NULL
+      ))
+      return()
+    }
+    id <- showNotification("Fetching models from server...", type = "default",
+                           duration = NULL, closeButton = FALSE)
+    result <- tryCatch(
+      fetch_custom_models(base_url, api_key),
+      error = function(e) list(ok = FALSE, models = character(0),
+                               status = NA_integer_, message = conditionMessage(e))
+    )
+    removeNotification(id)
+    if (isTRUE(result$ok) && length(result$models) > 0) {
+      normalized_url <- tryCatch(normalize_openai_base_url(base_url),
+                                 error = function(e) as.character(base_url[1]))
+      updateTextInput(session, "apiBaseUrlCustom", value = normalized_url)
+      current_selection <- input$modelSelectCustom
+      selected_model <- if (!is.null(current_selection) &&
+                            length(current_selection) > 0 &&
+                            nzchar(as.character(current_selection[1])) &&
+                            as.character(current_selection[1]) %in% result$models) {
+        as.character(current_selection[1])
+      } else {
+        result$models[1]
+      }
+      updateSelectInput(session, "modelSelectCustom",
+                        choices = stats::setNames(result$models, result$models),
+                        selected = selected_model)
+      showNotification(
+        paste("Models fetched successfully:", paste(result$models, collapse = ", ")),
+        type = "message", duration = 6
+      )
+      message("Custom API models fetched from ", normalized_url, ": ",
+              paste(result$models, collapse = ", "))
+    } else {
+      updateSelectInput(session, "modelSelectCustom", choices = character(0))
+      showModal(modalDialog(
+        title = "Error",
+        paste("Failed to fetch models:", result$message),
+        easyClose = TRUE,
+        footer = NULL
+      ))
+      message("Error fetching custom API models: ", result$message)
+    }
+  })
+
+  observeEvent(input$testModelCustom, {
+    base_url <- input$apiBaseUrlCustom
+    model <- input$modelSelectCustom
+    api_key <- input$apiKeyCustom
+    if (is.null(base_url) || !nzchar(trimws(as.character(base_url[1])))) {
+      rv$custom_model_test_status <- "Error: Please enter an API Base URL."
+      return()
+    }
+    if (is.null(model) || length(model) == 0 || !nzchar(trimws(as.character(model[1])))) {
+      rv$custom_model_test_status <- "Error: Please select a model first (click Fetch Models)."
+      return()
+    }
+    rv$custom_model_test_status <- "Testing model..."
+    result <- tryCatch(
+      test_custom_model(base_url, model, api_key),
+      error = function(e) list(ok = FALSE, content = NULL,
+                               status = NA_integer_, message = conditionMessage(e))
+    )
+    if (isTRUE(result$ok)) {
+      rv$custom_model_test_status <- paste("Response:", result$content)
+      message("Custom API model test succeeded for ", model, " at ", base_url)
+    } else {
+      rv$custom_model_test_status <- paste("Error:", result$message)
+      message("Custom API model test failed for ", model, " at ", base_url, ": ", result$message)
+    }
+  })
+
+  output$customModelTestStatus <- renderUI({
+    req(rv$custom_model_test_status)
+    status_text <- rv$custom_model_test_status
+    is_error <- grepl("^Error:", status_text)
+    div(
+      style = "padding: 10px; background-color: #f0f0f0; border-radius: 5px; margin-top: 10px;",
+      strong("Model Test Status:"),
+      tags$br(),
+      tags$span(
+        style = if (is_error) "color: #b00020;" else "color: #333;",
+        status_text
+      )
+    )
+  })
+
+  observeEvent(input$saveSettingsCustom, {
+    base_url_raw <- input$apiBaseUrlCustom
+    model <- input$modelSelectCustom
+    api_key <- input$apiKeyCustom
+    if (is.null(base_url_raw) || !nzchar(trimws(as.character(base_url_raw[1])))) {
+      showNotification("API base URL cannot be empty", type = "error")
+      return()
+    }
+    if (is.null(model) || length(model) == 0 || !nzchar(trimws(as.character(model[1])))) {
+      showNotification("Model must be selected or fetched first", type = "error")
+      return()
+    }
+    normalized_url <- tryCatch(
+      normalize_openai_base_url(base_url_raw),
+      error = function(e) {
+        showNotification(paste("Invalid API base URL:", conditionMessage(e)), type = "error")
+        NULL
+      }
+    )
+    if (is.null(normalized_url)) return()
+    model_name <- trimws(as.character(model[1]))
+    key_value <- if (is.null(api_key) || length(api_key) == 0 || is.na(api_key[1])) {
+      ""
+    } else {
+      trimws(as.character(api_key[1]))
+    }
+    tryCatch({
+      current_config <- read_config()
+      if (is.null(current_config$api)) current_config$api <- list()
+      custom_config <- current_config$api$custom
+      if (is.null(custom_config)) custom_config <- list()
+      if (is.null(custom_config$rate_limits)) {
+        custom_config$rate_limits <- list(requests_per_minute = 2)
+      }
+      custom_config$base_url <- normalized_url
+      custom_config$model <- model_name
+      custom_config$api_key <- key_value
+      current_config$api$custom <- custom_config
+      write_config(current_config)
+      updated_config <- read_config()
+      if (identical(updated_config$api$custom$base_url, normalized_url) &&
+          identical(updated_config$api$custom$model, model_name) &&
+          identical(updated_config$api$custom$api_key, key_value)) {
+        updateTextInput(session, "apiBaseUrlCustom", value = normalized_url)
+        showNotification("Custom API Settings saved successfully", type = "message")
+        message("Custom API settings updated: ", normalized_url, " | model: ", model_name)
+      } else {
+        showNotification("Custom API settings may not have saved correctly. Please verify.",
+                         type = "warning")
+      }
+    }, error = function(e) {
+      showNotification(paste("Error saving custom API config:", e$message), type = "error")
+      message("Error details: ", e$message)
+    })
+  })
+
+  analyze_with_custom <- function(pdf_text, prompts, config = NULL, progress_callback = NULL) {
+    if (is.null(config)) config <- read_config()
+    custom_config <- config$api$custom
+    if (is.null(custom_config) ||
+        is.null(custom_config$base_url) ||
+        is.null(custom_config$model) ||
+        !nzchar(trimws(as.character(custom_config$base_url[1]))) ||
+        !nzchar(trimws(as.character(custom_config$model[1])))) {
+      stop("Custom API settings are incomplete. Enter an API Base URL, fetch/select a model, and click Save Settings.")
+    }
+    analyze_custom_api(
+      pdf_text = pdf_text,
+      prompts = prompts,
+      base_url = as.character(custom_config$base_url[1]),
+      model = as.character(custom_config$model[1]),
+      api_key = if (is.null(custom_config$api_key)) "" else as.character(custom_config$api_key[1]),
+      progress_callback = progress_callback
+    )
+  }
+
   
   # Context estimate ---- 
   observe({
@@ -2890,6 +3152,10 @@ If no direct source is found, explain your reasoning."
         description = "128k tokens"
       ),
       "Open Router Models" = list(
+        context_size = "Varies by model",
+        description = "Varies by model"
+      ),
+      "Custom API Models" = list(
         context_size = "Varies by model",
         description = "Varies by model"
       )
@@ -2964,7 +3230,7 @@ If no direct source is found, explain your reasoning."
                     div(
                       style = sprintf(
                         "color: white; background-color: %s; padding: 4px 8px; border-radius: 4px; text-align: center;",
-                        if(model$name %in% c("Local Models with Ollama", "Open Router Models")) {
+                        if(model$name %in% c("Local Models with Ollama", "Open Router Models", "Custom API Models")) {
                           "#ffc107"  # yellow for Ollama and Open Router
                         } else if(model$compatible) {
                           "#28a745"  # green for others that are compatible
@@ -2972,7 +3238,7 @@ If no direct source is found, explain your reasoning."
                           "#dc3545"  # red for others that exceed
                         }
                       ),
-                      if(model$name %in% c("Local Models with Ollama", "Open Router Models")) {
+                      if(model$name %in% c("Local Models with Ollama", "Open Router Models", "Custom API Models")) {
                         "Varies by Model"
                       } else if(model$compatible) {
                         "Within Context Window"
