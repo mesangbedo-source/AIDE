@@ -18,6 +18,7 @@ library(ollamar)
 
 source(system.file("app/config_helpers.R", package = "AIDE"))
 source(system.file("app/custom_api_helpers.R", package = "AIDE"))
+source(system.file("app/record_helpers.R", package = "AIDE"))
 
 # Load configuration from the parent directory
 config <- read_config()
@@ -745,6 +746,15 @@ ui <- dashboardPage(title= "AI-Assisted Data Extraction",
                             accept = c(".csv", ".xls", ".xlsx"),
                             width = "100%")
                 ),
+                p("After upload, recordings are saved automatically to a persistent working copy of your coding form. You can also enter the path to an existing Excel/CSV file below and click 'Use This Path' to save recordings there instead."),
+                textInput("saveFilePath", "Save responses to (Excel/CSV file path)",
+                          value = "",
+                          placeholder = "/path/to/coding_form.xlsx",
+                          width = "100%"),
+                actionButton("applySavePath", "Use This Path",
+                             icon = icon("check"),
+                             class = "validate-btn"),
+                uiOutput("saveLocationStatus")
               ),
               
       ),
@@ -883,64 +893,54 @@ server <- function(input, output, session) {
     
     # First, read the uploaded file
     tryCatch({
-      # Read the file
-      if (tools::file_ext(input$codingFormFile$name) == "csv") {
-        rv$codingForm <- read.csv(input$codingFormFile$datapath)
-      } else {
-        rv$codingForm <- read_excel(input$codingFormFile$datapath)
-      }
+      rv$codingForm <- read_coding_form_dataframe(
+        input$codingFormFile$datapath,
+        name_hint = input$codingFormFile$name
+      )
       
-      # If file read successfully, proceed with save location
-      showNotification("File uploaded successfully!", type = "message")
+      # Create a persistent working copy so recording does not depend on a
+      # server-side file.choose() dialog or on the temporary upload path.
+      working_path <- create_persistent_coding_form(
+        input$codingFormFile$datapath,
+        input$codingFormFile$name
+      )
+      original_file_path(working_path)
+      current_row(next_coding_row(working_path))
+      updateTextInput(session, "saveFilePath", value = working_path)
       
-      # Show modal with custom button for file selection
-      showModal(modalDialog(
-        title = "Select Save Location",
-        "Please select where to save the responses (the popup may be in your taskbar if it did not pop up on the screen). It's recommended to select the same file you just uploaded.",
-        footer = actionButton("proceedToFileSelect", "OK")
-      ))
-      
+      showNotification(
+        paste("Coding form uploaded. Responses will be saved to:", working_path),
+        type = "message",
+        duration = 8
+      )
     }, error = function(e) {
       # Handle file reading errors
       showNotification(paste("Error reading file:", e$message), type = "error")
     })
   })
   
-  # Separate observer for the OK button click
-  observeEvent(input$proceedToFileSelect, {
-    removeModal()  # Remove the modal first
-    
-    # Wrap file selection in tryCatch
-    tryCatch({
-      selected_path <- file.choose()
-      
-      if (!is.null(selected_path)) {
-        full_path <- normalizePath(selected_path, winslash = "/")
-        
-        # Verify file
-        if (!file.exists(full_path)) {
-          showNotification("Selected file does not exist", type = "error")
-          return()
-        }
-        
-        if (file.access(full_path, mode = 2) != 0) {
-          showNotification("No write permission for selected file", type = "error")
-          return()
-        }
-        
-        if (!tolower(tools::file_ext(full_path)) %in% c("xlsx", "xls", "csv")) {
-          showNotification("Please select an Excel or CSV file", type = "error")
-          return()
-        }
-        
-        # Store the path and show success
-        original_file_path(full_path)
-        showNotification("Save location selected successfully", type = "message")
-      }
-    }, error = function(e) {
-      # Handle file selection errors separately
-      showNotification("File selection cancelled", type = "warning")
-    })
+  # Apply an editable save path chosen by the user
+  observeEvent(input$applySavePath, {
+    validated <- tryCatch(
+      validate_save_file_path(input$saveFilePath),
+      error = function(e) e
+    )
+    if (inherits(validated, "error")) {
+      showNotification(
+        paste("Cannot use save file:", conditionMessage(validated)),
+        type = "error",
+        duration = 8
+      )
+      return()
+    }
+    original_file_path(validated)
+    current_row(next_coding_row(validated))
+    updateTextInput(session, "saveFilePath", value = validated)
+    showNotification(
+      paste("Responses will be saved to:", validated),
+      type = "message",
+      duration = 6
+    )
   })
   
   output$fileStatus <- renderUI({
@@ -955,16 +955,27 @@ server <- function(input, output, session) {
     }
   })
   
+  output$saveLocationStatus <- renderUI({
+    path <- original_file_path()
+    if (is.null(path) || length(path) == 0 || is.na(path[1]) || !nzchar(path[1])) {
+      div(
+        style = "margin-top: 8px; padding: 8px; background-color: #fff3cd; border: 1px solid #ffeeba; border-radius: 4px; color: #856404;",
+        "No save file selected yet. Upload a coding form or enter a valid Excel/CSV path above."
+      )
+    } else {
+      div(
+        style = "margin-top: 8px; padding: 8px; background-color: #e8f5e9; border: 1px solid #c8e6c9; border-radius: 4px; color: #1b5e20;",
+        strong("Active save file: "),
+        tags$code(path)
+      )
+    }
+  })
+  
   # Initialize current_row when the session starts
   observe({
     req(original_file_path())
     if (is.null(current_row())) {
-      tryCatch({
-        coding_form_df <- read_excel(original_file_path(), sheet = 1)
-        current_row(nrow(coding_form_df) + 1)
-      }, error = function(e) {
-        current_row(1)
-      })
+      current_row(next_coding_row(original_file_path()))
     }
   })
   
@@ -973,12 +984,7 @@ server <- function(input, output, session) {
     req(input$pdfFile)
     req(original_file_path())
     
-    tryCatch({
-      coding_form_df <- read_excel(original_file_path(), sheet = 1)
-      current_row(nrow(coding_form_df) + 1)
-    }, error = function(e) {
-      current_row(1)
-    })
+    current_row(next_coding_row(original_file_path()))
   })
   
   ## Clear responses and source information when new PDF is uploaded ----
@@ -1752,35 +1758,57 @@ PROMPTS:
         
         # Observe button clicks
         observeEvent(input[[paste0("record_", local_i)]], {
-          current_path <- original_file_path()
-          req(current_path)
-          req(current_row())
+          response <- input[[paste0("response_", local_i)]]
+          if (is.null(response) || length(response) == 0 || is.na(response[1]) ||
+              !nzchar(trimws(as.character(response[1])))) {
+            showNotification(
+              paste("Cannot record Prompt", local_i, ": the response text area is empty."),
+              type = "error",
+              duration = 6
+            )
+            return()
+          }
+          response <- as.character(response[1])
+          
+          # Prefer the editable save path field when it has a value, otherwise
+          # use the active persistent working copy.
+          candidate_path <- input$saveFilePath
+          if (is.null(candidate_path) || length(candidate_path) == 0 ||
+              is.na(candidate_path[1]) ||
+              !nzchar(trimws(as.character(candidate_path[1])))) {
+            candidate_path <- original_file_path()
+          }
+          current_path <- tryCatch(
+            validate_save_file_path(candidate_path),
+            error = function(e) e
+          )
+          if (inherits(current_path, "error")) {
+            showNotification(
+              paste("Cannot record response: no valid save file selected.", conditionMessage(current_path)),
+              type = "error",
+              duration = 8
+            )
+            return()
+          }
+          
+          if (!identical(current_path, original_file_path())) {
+            original_file_path(current_path)
+            current_row(next_coding_row(current_path))
+            updateTextInput(session, "saveFilePath", value = current_path)
+          }
+          
+          row_index <- current_row()
+          if (is.null(row_index) || length(row_index) == 0 || is.na(row_index[1]) ||
+              row_index[1] < 1) {
+            row_index <- next_coding_row(current_path)
+            current_row(row_index)
+          }
+          row_index <- as.integer(row_index[1])
           
           tryCatch({
-            response <- input[[paste0("response_", local_i)]]
-            req(response)
-            
-            # Print debugging information
-            print(paste("Current row:", current_row()))
+            print(paste("Current row:", row_index))
             print(paste("Writing response:", response))
-            
-            # Read the Excel file
-            coding_form_df <- read_excel(current_path, sheet = 1)
-            
-            # Make sure we have enough rows
-            if (current_row() > nrow(coding_form_df)) {
-              new_rows <- data.frame(matrix(NA, 
-                                            nrow = current_row() - nrow(coding_form_df), 
-                                            ncol = ncol(coding_form_df)))
-              names(new_rows) <- names(coding_form_df)
-              coding_form_df <- rbind(coding_form_df, new_rows)
-            }
-            
-            # Write the response to the current row
-            coding_form_df[current_row(), local_i] <- response
-            
-            # Save directly to the original file
-            write_xlsx(coding_form_df, current_path)
+            record_answer_in_coding_form(current_path, row_index, local_i, response)
             
             # Only change button color if we successfully reached this point
             shinyjs::removeClass(paste0("record_", local_i), "btn-primary")
@@ -1789,12 +1817,15 @@ PROMPTS:
             # Optionally disable the button to prevent multiple submissions
             shinyjs::disable(paste0("record_", local_i))
             
-            showNotification(paste("Response for Prompt", local_i, "recorded and saved successfully in row", current_row()), 
-                             type = "message")
+            showNotification(
+              paste("Response for Prompt", local_i, "recorded and saved successfully in", current_path, "row", row_index),
+              type = "message",
+              duration = 5
+            )
             
           }, error = function(e) {
             # Keep the original button color if there's an error
-            showNotification(paste("Error recording response:", e$message), type = "error")
+            showNotification(paste("Error recording response:", e$message), type = "error", duration = 8)
           })
         })
         
